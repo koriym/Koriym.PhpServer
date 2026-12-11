@@ -103,7 +103,7 @@ final class PhpServerTest extends TestCase
     public function testIniSettingsReachTheServer(): void
     {
         $logFile = sys_get_temp_dir() . '/php-server-ini-' . uniqid() . '.log';
-        $ini = ['display_errors' => '0', 'log_errors' => '1', 'error_log' => ''];
+        $ini = ['display_errors' => '0', 'log_errors' => '1', 'error_log' => '', 'error_reporting' => '-1'];
         $server = new PhpServer('127.0.0.1:8099', __DIR__ . '/Fake/warning.php', null, $logFile, $ini);
         try {
             $server->start();
