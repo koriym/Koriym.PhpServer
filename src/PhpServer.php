@@ -59,7 +59,9 @@ final class PhpServer
      * Server output goes to $logFile rather than to a pipe. A pipe that nobody reads fills up
      * after about 64 KB, after which the server blocks on its next write and stops answering.
      *
-     * @param array<string, string> $ini INI settings for the server, each passed as `-d name=value`
+     * @param array<string, string> $ini INI settings for the server, each passed as `-d name=value`.
+     *                                   PHP reads the value as INI syntax: quote one that contains `;`, `(`,
+     *                                   `=` or a quote, or it is cut short.
      */
     public function __construct(
         private string $host,
@@ -71,7 +73,7 @@ final class PhpServer
         $this->ownsLogFile = $logFile === null;
         $this->logFile = $logFile ?? $this->tempLogFile();
         $this->assertLogFileIsWritable();
-        // An argument list bypasses the shell, so nothing needs quoting and stop() signals PHP itself.
+        // An argument list bypasses the shell, so nothing needs shell quoting and stop() signals PHP itself.
         $this->command = [$phpBinary ?? PHP_BINARY];
         foreach ($ini as $name => $value) {
             $this->command = [...$this->command, '-d', $name . '=' . $value];

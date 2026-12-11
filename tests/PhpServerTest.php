@@ -105,13 +105,16 @@ final class PhpServerTest extends TestCase
         $logFile = sys_get_temp_dir() . '/php-server-ini-' . uniqid() . '.log';
         $ini = ['display_errors' => '0', 'log_errors' => '1', 'error_log' => ''];
         $server = new PhpServer('127.0.0.1:8099', __DIR__ . '/Fake/warning.php', null, $logFile, $ini);
-        $server->start();
-        $output = curl_exec($this->ch);
-        $server->stop();
+        try {
+            $server->start();
+            $output = curl_exec($this->ch);
+            $server->stop();
 
-        $this->assertSame('ok', $output);
-        $this->assertStringContainsString('PHP Warning:  logged', (string) file_get_contents($logFile));
-        unlink($logFile);
+            $this->assertSame('ok', $output);
+            $this->assertStringContainsString('PHP Warning:  logged', (string) file_get_contents($logFile));
+        } finally {
+            unlink($logFile);
+        }
     }
 
     public function testStartFailsWithLogWhenServerExits(): void
