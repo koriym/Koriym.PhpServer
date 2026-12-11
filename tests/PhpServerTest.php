@@ -100,6 +100,23 @@ final class PhpServerTest extends TestCase
         $this->assertStringContainsString('Accepted', (string) file_get_contents($logFile));
     }
 
+    public function testIniSettingsReachTheServer(): void
+    {
+        $logFile = sys_get_temp_dir() . '/php-server-ini-' . uniqid() . '.log';
+        $ini = ['display_errors' => '0', 'log_errors' => '1', 'error_log' => '', 'error_reporting' => '-1'];
+        $server = new PhpServer('127.0.0.1:8099', __DIR__ . '/Fake/warning.php', null, $logFile, $ini);
+        try {
+            $server->start();
+            $output = curl_exec($this->ch);
+            $server->stop();
+
+            $this->assertSame('ok', $output);
+            $this->assertStringContainsString('PHP Warning:  logged', (string) file_get_contents($logFile));
+        } finally {
+            unlink($logFile);
+        }
+    }
+
     public function testStartFailsWithLogWhenServerExits(): void
     {
         $server = new PhpServer('127.0.0.1:99999', __DIR__ . '/Fake/index.php');

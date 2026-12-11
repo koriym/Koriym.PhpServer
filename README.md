@@ -37,6 +37,16 @@ $server->start();
 echo $server->getLogFile();
 ```
 
+INI settings are passed to the server as `-d name=value`. This one logs PHP errors to the log file even where
+php.ini turns logging off:
+
+```php
+$server = new PhpServer('127.0.0.1:8080', 'path/to/public', ini: ['log_errors' => '1', 'error_log' => '']);
+```
+
+PHP reads each value as INI syntax, as with `php -d`: quote a value that contains `;`, `(`, `=` or a quote, such as
+`['include_path' => '"a;b"']`, or it is cut short.
+
 `start()` waits until the port accepts connections. It throws a `RuntimeException` when the port is already in
 use, and when the server exits during start-up, where the message ends with the tail of the log file.
 `stop()` is safe to call more than once and throws only when the server died before being stopped.
