@@ -15,8 +15,10 @@ use function copy;
 use function curl_exec;
 use function curl_init;
 use function curl_setopt;
+use function exec;
 use function file_get_contents;
 use function file_put_contents;
+use function function_exists;
 use function getenv;
 use function mkdir;
 use function putenv;
@@ -314,12 +316,13 @@ final class PhpServerTest extends TestCase
     /** The workers the master forked would otherwise outlive it and keep the port. */
     public function testStopTerminatesWorkers(): void
     {
-        if (PHP_OS_FAMILY === 'Windows') {
-            $this->markTestSkipped('PHP_CLI_SERVER_WORKERS has no effect on Windows.');
+        if (PHP_OS_FAMILY === 'Windows' || ! function_exists('exec') || exec('command -v pgrep') === '') {
+            $this->markTestSkipped('Needs pgrep; PHP_CLI_SERVER_WORKERS has no effect on Windows.');
         }
 
         $previous = getenv('PHP_CLI_SERVER_WORKERS');
-        putenv('PHP_CLI_SERVER_WORKERS=2');
+        // Enough workers that some are still being forked when stop() follows start().
+        putenv('PHP_CLI_SERVER_WORKERS=16');
         try {
             $server = new PhpServer('127.0.0.1:8099', __DIR__ . '/Fake/index.php');
             $server->start();
@@ -328,9 +331,8 @@ final class PhpServerTest extends TestCase
             putenv($previous === false ? 'PHP_CLI_SERVER_WORKERS' : 'PHP_CLI_SERVER_WORKERS=' . $previous);
         }
 
-        $restarted = new PhpServer('127.0.0.1:8099', __DIR__ . '/Fake/index.php');
-        $restarted->start();
-        $restarted->stop();
-        $this->addToAssertionCount(1);
+        // [9] keeps the pattern from matching the shell that runs pgrep.
+        exec("pgrep -f 'S 127.0.0.1:809[9]'", $left);
+        $this->assertSame([], $left);
     }
 }

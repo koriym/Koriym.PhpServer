@@ -223,8 +223,10 @@ final class PhpServer
     private function terminate($process): void
     {
         if ($this->isRunning($process)) {
-            $workers = $this->workerPids($process);
+            $pid = proc_get_status($process)['pid'];
+            $workers = $this->workerPids($pid);
             proc_terminate($process);
+            $this->shell('kill -CONT ' . $pid);
             $deadline = microtime(true) + self::STOP_TIMEOUT_SECONDS;
             while ($this->isRunning($process)) {
                 if (microtime(true) >= $deadline) {
@@ -245,33 +247,54 @@ final class PhpServer
     }
 
     /**
-     * Without pgrep (and on Windows, which has no workers) no worker is found.
-     *
-     * @param resource $process
+     * The server forks its workers after it starts listening, so it is suspended (SIGSTOP) before they are
+     * listed, or a worker forked after the listing would outlive stop(). terminate() resumes it.
      *
      * @return list<int>
      */
-    private function workerPids($process): array
+    private function workerPids(int $pid): array
+    {
+        return array_map('intval', $this->shell(sprintf('kill -STOP %d; pgrep -P %d', $pid, $pid)));
+    }
+
+    /**
+     * SIGTERM first, SIGKILL if the port is still open when the timeout passes.
+     *
+     * @param list<int> $pids
+     */
+    private function killWorkers(array $pids): void
+    {
+        if ($pids === []) {
+            return;
+        }
+
+        $list = implode(' ', $pids);
+        $this->shell('kill ' . $list);
+        $deadline = microtime(true) + self::STOP_TIMEOUT_SECONDS;
+        while ($this->isListening()) {
+            if (microtime(true) >= $deadline) {
+                $this->shell('kill -KILL ' . $list); // @codeCoverageIgnore
+                break; // @codeCoverageIgnore
+            }
+
+            usleep(20_000);
+        }
+    }
+
+    /**
+     * Without exec (and on Windows, which has no workers) nothing runs and no line is returned.
+     *
+     * @return list<string>
+     */
+    private function shell(string $command): array
     {
         if (PHP_OS_FAMILY === 'Windows' || ! function_exists('exec')) {
             return []; // @codeCoverageIgnore
         }
 
-        exec('pgrep -P ' . (int) proc_get_status($process)['pid'] . ' 2>/dev/null', $lines);
+        exec('(' . $command . ') 2>/dev/null', $lines);
 
-        return array_map('intval', $lines);
-    }
-
-    /** @param list<int> $pids */
-    private function killWorkers(array $pids): void
-    {
-        if ($pids !== []) {
-            exec('kill ' . implode(' ', $pids) . ' 2>/dev/null');
-            $deadline = microtime(true) + self::STOP_TIMEOUT_SECONDS;
-            while ($this->isListening() && microtime(true) < $deadline) {
-                usleep(20_000);
-            }
-        }
+        return $lines;
     }
 
     private function isListening(): bool
