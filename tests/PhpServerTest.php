@@ -17,6 +17,7 @@ use function curl_init;
 use function curl_setopt;
 use function file_get_contents;
 use function file_put_contents;
+use function getenv;
 use function mkdir;
 use function putenv;
 use function rmdir;
@@ -29,6 +30,7 @@ use function usleep;
 use const CURLOPT_RETURNTRANSFER;
 use const CURLOPT_TIMEOUT;
 use const CURLOPT_URL;
+use const PHP_OS_FAMILY;
 
 final class PhpServerTest extends TestCase
 {
@@ -307,5 +309,28 @@ final class PhpServerTest extends TestCase
 
         $this->assertTrue($thrown);
         $server->stop();
+    }
+
+    /** The workers the master forked would otherwise outlive it and keep the port. */
+    public function testStopTerminatesWorkers(): void
+    {
+        if (PHP_OS_FAMILY === 'Windows') {
+            $this->markTestSkipped('PHP_CLI_SERVER_WORKERS has no effect on Windows.');
+        }
+
+        $previous = getenv('PHP_CLI_SERVER_WORKERS');
+        putenv('PHP_CLI_SERVER_WORKERS=2');
+        try {
+            $server = new PhpServer('127.0.0.1:8099', __DIR__ . '/Fake/index.php');
+            $server->start();
+            $server->stop();
+        } finally {
+            putenv($previous === false ? 'PHP_CLI_SERVER_WORKERS' : 'PHP_CLI_SERVER_WORKERS=' . $previous);
+        }
+
+        $restarted = new PhpServer('127.0.0.1:8099', __DIR__ . '/Fake/index.php');
+        $restarted->start();
+        $restarted->stop();
+        $this->addToAssertionCount(1);
     }
 }

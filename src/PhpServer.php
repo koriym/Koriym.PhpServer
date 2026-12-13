@@ -6,14 +6,17 @@ namespace Koriym\PhpServer;
 
 use RuntimeException;
 
+use function array_map;
 use function array_slice;
 use function dirname;
+use function exec;
 use function explode;
 use function fclose;
 use function file_get_contents;
 use function filesize;
 use function fopen;
 use function fsockopen;
+use function function_exists;
 use function implode;
 use function is_dir;
 use function is_file;
@@ -37,6 +40,7 @@ use function usleep;
 
 use const PHP_BINARY;
 use const PHP_EOL;
+use const PHP_OS_FAMILY;
 
 final class PhpServer
 {
@@ -212,12 +216,14 @@ final class PhpServer
 
     /**
      * SIGTERM first, SIGKILL if the server does not exit in time. Windows terminates at once.
+     * The worker processes that PHP_CLI_SERVER_WORKERS makes the server fork are terminated with it.
      *
      * @param resource $process
      */
     private function terminate($process): void
     {
         if ($this->isRunning($process)) {
+            $workers = $this->workerPids($process);
             proc_terminate($process);
             $deadline = microtime(true) + self::STOP_TIMEOUT_SECONDS;
             while ($this->isRunning($process)) {
@@ -230,10 +236,42 @@ final class PhpServer
 
                 usleep(20_000);
             }
+
+            $this->killWorkers($workers);
         }
 
         proc_close($process);
         $this->process = null;
+    }
+
+    /**
+     * Without pgrep (and on Windows, which has no workers) no worker is found.
+     *
+     * @param resource $process
+     *
+     * @return list<int>
+     */
+    private function workerPids($process): array
+    {
+        if (PHP_OS_FAMILY === 'Windows' || ! function_exists('exec')) {
+            return []; // @codeCoverageIgnore
+        }
+
+        exec('pgrep -P ' . (int) proc_get_status($process)['pid'] . ' 2>/dev/null', $lines);
+
+        return array_map('intval', $lines);
+    }
+
+    /** @param list<int> $pids */
+    private function killWorkers(array $pids): void
+    {
+        if ($pids !== []) {
+            exec('kill ' . implode(' ', $pids) . ' 2>/dev/null');
+            $deadline = microtime(true) + self::STOP_TIMEOUT_SECONDS;
+            while ($this->isListening() && microtime(true) < $deadline) {
+                usleep(20_000);
+            }
+        }
     }
 
     private function isListening(): bool
