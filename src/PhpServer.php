@@ -270,15 +270,30 @@ final class PhpServer
 
         $list = implode(' ', $pids);
         $this->shell('kill ' . $list);
+        if (! $this->waitUntilClosed()) {
+            // @codeCoverageIgnoreStart
+            $this->shell('kill -KILL ' . $list);
+            $this->waitUntilClosed();
+            // @codeCoverageIgnoreEnd
+        }
+    }
+
+    /**
+     * The port, not the worker processes, is watched: a worker reparented to a PID 1 that never reaps it
+     * stays a zombie, but no longer holds the port that the next start() needs.
+     */
+    private function waitUntilClosed(): bool
+    {
         $deadline = microtime(true) + self::STOP_TIMEOUT_SECONDS;
         while ($this->isListening()) {
             if (microtime(true) >= $deadline) {
-                $this->shell('kill -KILL ' . $list); // @codeCoverageIgnore
-                break; // @codeCoverageIgnore
+                return false; // @codeCoverageIgnore
             }
 
             usleep(20_000);
         }
+
+        return true;
     }
 
     /**
