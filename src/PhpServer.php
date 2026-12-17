@@ -6,15 +6,19 @@ namespace Koriym\PhpServer;
 
 use RuntimeException;
 
+use function array_map;
 use function array_slice;
 use function dirname;
+use function exec;
 use function explode;
 use function fclose;
 use function file_get_contents;
 use function filesize;
 use function fopen;
 use function fsockopen;
+use function function_exists;
 use function implode;
+use function in_array;
 use function is_dir;
 use function is_file;
 use function is_resource;
@@ -37,6 +41,7 @@ use function usleep;
 
 use const PHP_BINARY;
 use const PHP_EOL;
+use const PHP_OS_FAMILY;
 
 final class PhpServer
 {
@@ -45,6 +50,9 @@ final class PhpServer
     private const LOG_TAIL_BYTES = 64 * 1024;
     private const STOP_TIMEOUT_SECONDS = 5.0;
     private const SIGKILL = 9;
+
+    /** errno of a refused connection: Linux, then macOS and the BSDs */
+    private const ECONNREFUSED = [111, 61];
 
     /** @var list<string> */
     private array $command;
@@ -212,13 +220,17 @@ final class PhpServer
 
     /**
      * SIGTERM first, SIGKILL if the server does not exit in time. Windows terminates at once.
+     * The worker processes that PHP_CLI_SERVER_WORKERS makes the server fork are terminated with it.
      *
      * @param resource $process
      */
     private function terminate($process): void
     {
         if ($this->isRunning($process)) {
+            $pid = proc_get_status($process)['pid'];
+            $workers = $this->workerPids($pid);
             proc_terminate($process);
+            $this->shell('kill -CONT ' . $pid);
             $deadline = microtime(true) + self::STOP_TIMEOUT_SECONDS;
             while ($this->isRunning($process)) {
                 if (microtime(true) >= $deadline) {
@@ -230,13 +242,108 @@ final class PhpServer
 
                 usleep(20_000);
             }
+
+            $this->killWorkers($workers);
         }
 
         proc_close($process);
         $this->process = null;
     }
 
+    /**
+     * The server forks its workers after it starts listening, so it is suspended (SIGSTOP) before they are
+     * listed, or a worker forked after the listing would outlive stop(). kill returns before the signal
+     * takes effect, so the listing waits for ps to report the server stopped. terminate() resumes it.
+     *
+     * @return list<int>
+     */
+    private function workerPids(int $pid): array
+    {
+        $this->shell('kill -STOP ' . $pid);
+        $deadline = microtime(true) + self::STOP_TIMEOUT_SECONDS;
+        while (! $this->isStopped($pid) && microtime(true) < $deadline) {
+            usleep(5_000); // @codeCoverageIgnore
+        }
+
+        return array_map('intval', $this->shell('pgrep -P ' . $pid));
+    }
+
+    /** ps prints nothing for a process that is gone, or where ps cannot run. */
+    private function isStopped(int $pid): bool
+    {
+        $state = trim($this->shell('ps -o stat= -p ' . $pid)[0] ?? '');
+
+        return $state === '' || $state[0] === 'T' || $state[0] === 'Z';
+    }
+
+    /**
+     * SIGTERM first, SIGKILL if the port is still open when the timeout passes.
+     *
+     * @param list<int> $pids
+     */
+    private function killWorkers(array $pids): void
+    {
+        if ($pids === []) {
+            return;
+        }
+
+        $list = implode(' ', $pids);
+        $this->shell('kill ' . $list);
+        if (! $this->waitUntilClosed()) {
+            // @codeCoverageIgnoreStart
+            $this->shell('kill -KILL ' . $list);
+            $this->waitUntilClosed();
+            // @codeCoverageIgnoreEnd
+        }
+    }
+
+    /**
+     * The port, not the worker processes, is watched: a worker reparented to a PID 1 that never reaps it
+     * stays a zombie, but no longer holds the port that the next start() needs.
+     * A connect that times out, as one does while the backlog is full, does not count as closed.
+     */
+    private function waitUntilClosed(): bool
+    {
+        $deadline = microtime(true) + self::STOP_TIMEOUT_SECONDS;
+        while (! $this->isClosed()) {
+            if (microtime(true) >= $deadline) {
+                return false; // @codeCoverageIgnore
+            }
+
+            usleep(20_000);
+        }
+
+        return true;
+    }
+
+    /**
+     * Without exec (and on Windows, which has no workers) nothing runs and no line is returned.
+     *
+     * @return list<string>
+     */
+    private function shell(string $command): array
+    {
+        if (PHP_OS_FAMILY === 'Windows' || ! function_exists('exec')) {
+            return []; // @codeCoverageIgnore
+        }
+
+        exec('(' . $command . ') 2>/dev/null', $lines);
+
+        return $lines;
+    }
+
     private function isListening(): bool
+    {
+        return $this->connectError() === null;
+    }
+
+    private function isClosed(): bool
+    {
+        return in_array($this->connectError(), self::ECONNREFUSED, true);
+    }
+
+    /** null when the connection is made, else the errno of the failed attempt */
+    private function connectError(): int|null
     {
         $colon = strrpos($this->host, ':');
         $address = $colon === false ? $this->host : substr($this->host, 0, $colon);
@@ -248,14 +355,14 @@ final class PhpServer
             default => $address,
         };
 
-        $socket = @fsockopen($address, $port, timeout: 0.1);
+        $socket = @fsockopen($address, $port, $errno, $errstr, 0.1);
         if (! is_resource($socket)) {
-            return false;
+            return $errno;
         }
 
         fclose($socket);
 
-        return true;
+        return null;
     }
 
     /** Appending to an existing file needs write access to the file only, not to its directory. */
